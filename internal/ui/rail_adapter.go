@@ -655,12 +655,21 @@ func (m *Model) applyRailEffect(result uirailpersist.Result, request uirailpersi
 	}
 	m.queueRail(follow.Mutations, chain, true)
 	follow.Mutations = nil
-	_, cmd := m.applyRailDecision(follow)
+	// The deferred undo joins the lift's chain as a follow-up before any
+	// dispatch below can quit, so a quit asked for meanwhile still waits
+	// for it instead of refusing it as new work.
+	var cancel uirail.Decision
+	settledCancel := false
 	if !m.railMutationPending() {
-		if cancel, ok := m.rail.SettleCancel(); ok {
-			_, settled := m.applyRailDecision(cancel)
-			cmd = tea.Batch(cmd, settled)
+		if cancel, settledCancel = m.rail.SettleCancel(); settledCancel {
+			m.queueRail(cancel.Mutations, chain, true)
+			cancel.Mutations = nil
 		}
+	}
+	_, cmd := m.applyRailDecision(follow)
+	if settledCancel {
+		_, settled := m.applyRailDecision(cancel)
+		cmd = tea.Batch(cmd, settled)
 	}
 	if result.Warning != nil {
 		m.reportErr(result.Warning.Error())

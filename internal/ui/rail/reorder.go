@@ -206,6 +206,14 @@ func (m *Model) finishReorder() { m.reorder = reorderState{} }
 func (m *Model) reorderKey(msg tea.KeyMsg, ctx KeyContext) Decision {
 	key := keybind.Normalize(msg.String())
 	action, _ := ctx.ListKeys.ActionFor(key)
+	// A lift cancelled while its move saves waits for the undo; only
+	// quitting still goes through, and it leaves the lift to that undo.
+	if m.reorder.cancelling && key != "esc" {
+		if action == keybind.Quit {
+			return m.intent(Quit)
+		}
+		return Decision{Consumed: true}
+	}
 	switch {
 	case action == keybind.Quit:
 		m.finishReorder()
@@ -215,7 +223,12 @@ func (m *Model) reorderKey(msg tea.KeyMsg, ctx KeyContext) Decision {
 		return Decision{Consumed: true}
 	case key == "esc":
 		if ctx.Saving {
+			// The drag ends here, so letting the button go does not
+			// commit the lift and drop the cancel still waiting.
 			m.reorder.cancelling = true
+			m.reorder.dragging = false
+			m.reorder.drop = nil
+			m.reorder.autoscroll = autoscrollState{}
 			return Decision{Consumed: true}
 		}
 		return m.cancelReorder()

@@ -253,3 +253,119 @@ func TestEscBeforeAConnectionMoveSavesPutsItBack(t *testing.T) {
 		t.Error("the cancelled lift stayed up")
 	}
 }
+
+// dragBoxOnto lifts box by its handle, drags it onto gpu and lets that swap
+// land, then drags it on to lab, leaving the second swap saving and the
+// button still down. It returns the last motion.
+func dragBoxOnto(t *testing.T, m *Model, land bool) tea.MouseMsg {
+	t.Helper()
+	preparedView(m)
+	y0, _ := m.bodyYRange()
+	line := func(host string) int {
+		for index, painted := range m.layout.displayedRail.Lines {
+			if painted.HitOK && painted.Hit == (uirail.Selection{Kind: uirail.ConnectionRow, Host: host}) {
+				return y0 + index
+			}
+		}
+		t.Fatalf("test setup: %s is not painted", host)
+		return 0
+	}
+	press := tea.MouseMsg{X: m.layout.displayedRail.Handles["c:box"], Y: line("box"), Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+	m.handleMouse(press)
+	if !m.rail.Reordering() {
+		t.Fatal("a press on the handle should lift box")
+	}
+	move := press
+	move.Y, move.Action = line("gpu"), tea.MouseActionMotion
+	m.handleMouse(move)
+	if !m.railMutationPending() {
+		t.Fatal("test setup: the first move saved at once")
+	}
+	if !land {
+		return move
+	}
+	job := m.effects.Main.Active
+	if job == nil {
+		t.Fatal("test setup: the first move is not running")
+	}
+	m.applyTestMsg(t, job.Command())
+	if m.railMutationPending() {
+		t.Fatal("test setup: the first move did not land")
+	}
+	preparedView(m)
+	move.Y = line("lab")
+	m.handleMouse(move)
+	if !m.railMutationPending() {
+		t.Fatal("test setup: the second move saved before Escape")
+	}
+	return move
+}
+
+// Letting the button go after Escape cancelled a drag whose move is still
+// saving keeps the cancel, so the connection goes back once the move lands.
+func TestReleasingAfterEscDuringASavingConnectionMoveStillPutsItBack(t *testing.T) {
+	m := connectionsModel(t, &fakeSSH{}, "box", "gpu", "lab")
+	move := dragBoxOnto(t, m, true)
+	m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	release := move
+	release.Action = tea.MouseActionRelease
+	m.handleMouse(release)
+	if !m.rail.Reordering() {
+		t.Fatal("the release dropped the cancelled lift before its move landed")
+	}
+	m.drainEffects(t)
+	want := []string{"box", "gpu", "lab"}
+	if got := storedConnections(t, m); !slices.Equal(got, want) || !slices.Equal(railConnections(m), want) {
+		t.Fatalf("stored = %v, rail = %v, want %v", got, railConnections(m), want)
+	}
+	if m.rail.Reordering() {
+		t.Error("the cancelled lift stayed up")
+	}
+}
+
+// Quitting after Escape cancelled a move that is still saving still waits
+// for the undo, while refusing new work meanwhile.
+func TestQuitAfterEscDuringASavingConnectionMoveWaitsForTheUndo(t *testing.T) {
+	m := connectionsModel(t, &fakeSSH{}, "box", "gpu", "lab")
+	dragBoxOnto(t, m, false)
+	m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	_, quit := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !m.effects.Quitting {
+		t.Fatal("ctrl+c did not start quitting")
+	}
+	if quit != nil {
+		if _, done := quit().(tea.QuitMsg); done {
+			t.Fatal("quit before the saving move landed")
+		}
+	}
+	job := m.effects.Main.Active
+	if job == nil {
+		t.Fatal("test setup: no saving move is running")
+	}
+	updated, settled := m.Update(job.Command())
+	*m = *updated.(*Model)
+	if m.effects.Main.Active == nil && len(m.effects.Main.Pending) == 0 {
+		t.Fatal("the deferred undo was not queued when the move landed")
+	}
+	if settled != nil {
+		if _, done := settled().(tea.QuitMsg); done {
+			t.Fatal("quit before the deferred undo ran")
+		}
+	}
+	before := len(m.effects.Main.Pending)
+	m.queueRail([]uirail.Mutation{{Kind: uirail.SwapConnection, Host: "gpu", TargetHost: "lab"}}, 0, false)
+	if len(m.effects.Main.Pending) != before {
+		t.Fatal("quit accepted a new rail change")
+	}
+	m.drainEffects(t)
+	want := []string{"box", "gpu", "lab"}
+	if got := storedConnections(t, m); !slices.Equal(got, want) || !slices.Equal(railConnections(m), want) {
+		t.Fatalf("stored = %v, rail = %v, want %v", got, railConnections(m), want)
+	}
+	if m.rail.Reordering() {
+		t.Error("the cancelled lift stayed up")
+	}
+	if _, ok := m.nextEffectCmd()().(tea.QuitMsg); !ok {
+		t.Fatal("the drained quit did not finish")
+	}
+}
