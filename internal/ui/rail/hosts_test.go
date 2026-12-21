@@ -510,7 +510,7 @@ func TestEscWhileAConnectionMoveSavesUndoesItOnceItLands(t *testing.T) {
 	model.Reconcile(threeConnections())
 	model.Focus(Selection{Kind: ConnectionRow, Host: "box"})
 	model.enterReorder("c:box")
-	pending := model.stepLifted(1)
+	model.stepLifted(1)
 	saving := KeyContext{ListKeys: keybind.DefaultList(), Saving: true}
 	if esc := model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, saving); len(esc.Mutations) != 0 || !model.Reordering() {
 		t.Fatalf("esc while saving = %+v, lifted = %t", esc, model.Reordering())
@@ -519,7 +519,7 @@ func TestEscWhileAConnectionMoveSavesUndoesItOnceItLands(t *testing.T) {
 		t.Fatal("the cancel was dropped before the move landed")
 	}
 	model.enterReorder("c:box")
-	pending = model.stepLifted(1)
+	pending := model.stepLifted(1)
 	model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, saving)
 	applied(&model, pending)
 	undo, ok := model.SettleCancel()
