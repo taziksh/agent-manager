@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"github.com/YoanWai/agent-manager/internal/feed"
 	"go/ast"
 	"os"
 	"os/exec"
@@ -15,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/YoanWai/agent-manager/internal/feed"
+	"github.com/YoanWai/agent-manager/internal/keybind/keybindtest"
 
 	uilifecycle "github.com/YoanWai/agent-manager/internal/ui/session/lifecycle"
 	uitheme "github.com/YoanWai/agent-manager/internal/ui/theme"
@@ -40,6 +42,8 @@ import (
 	uisurface "github.com/YoanWai/agent-manager/internal/ui/surface"
 	uiterminal "github.com/YoanWai/agent-manager/internal/ui/terminal"
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/YoanWai/agent-manager/internal/testenv"
 )
 
 // A bare Model must default to mouse reporting on: mouseDisabled is named
@@ -470,14 +474,17 @@ func TestDoubleClickFocusesTheRowUnderThePointer(t *testing.T) {
 
 	line := paintedRailLines(t, m, "alpha")[0]
 	y0, _ := m.bodyYRange()
+	ctx := m.railMouseContext()
+	ctx.Now = time.Unix(1, 0)
 	press := tea.MouseMsg{X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
-	updated, _ := m.handleMouse(press)
+	updated, _ := m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
 	m.selectSessionRow(t, "beta")
 
-	updated, _ = m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
@@ -506,10 +513,12 @@ func TestDoubleClickPairsAcrossARebuild(t *testing.T) {
 	createSession(t, m, "target", dir, "zzz")
 
 	y0, _ := m.bodyYRange()
+	ctx := m.railMouseContext()
+	ctx.Now = time.Unix(1, 0)
 	line := paintedRailLines(t, m, "target")[0]
-	updated, _ := m.handleMouse(tea.MouseMsg{
+	updated, _ := m.listPress(tea.MouseMsg{
 		X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft,
-	})
+	}, ctx)
 	m = updated.(*Model)
 	m.drainEffects(t)
 	before := m.rail.Cursor()
@@ -524,9 +533,10 @@ func TestDoubleClickPairsAcrossARebuild(t *testing.T) {
 	}
 	setRailCursor(m, before)
 
-	updated, _ = m.handleMouse(tea.MouseMsg{
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(tea.MouseMsg{
 		X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft,
-	})
+	}, ctx)
 	m = updated.(*Model)
 	m.drainEffects(t)
 	if !m.focused() {
@@ -618,15 +628,18 @@ func TestDoubleClickFocusesTheRowJustSelected(t *testing.T) {
 
 	line := paintedRailLines(t, m, "alpha")[0]
 	y0, _ := m.bodyYRange()
+	ctx := m.railMouseContext()
+	ctx.Now = time.Unix(1, 0)
 	press := tea.MouseMsg{X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
-	updated, _ := m.handleMouse(press)
+	updated, _ := m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
 	if !m.onList() {
 		t.Fatalf("first click should select, screen = %v", m.screenID())
 	}
-	updated, _ = m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
@@ -645,12 +658,15 @@ func TestDoubleClickFocusesWhenEnterAttaches(t *testing.T) {
 
 	line := paintedRailLines(t, m, "alpha")[0]
 	y0, _ := m.bodyYRange()
+	ctx := m.railMouseContext()
+	ctx.Now = time.Unix(1, 0)
 	press := tea.MouseMsg{X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
-	updated, _ := m.handleMouse(press)
+	updated, _ := m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
-	updated, _ = m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
@@ -670,10 +686,11 @@ func TestSlowSecondClickDoesNotFocus(t *testing.T) {
 	y0, _ := m.bodyYRange()
 	press := tea.MouseMsg{X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
 	ctx := m.railMouseContext()
-	ctx.Now = time.Now().Add(-time.Second)
+	ctx.Now = time.Unix(1, 0)
 	m.applyRailDecision(m.rail.Mouse(press, m.layout.displayedRail, ctx))
 	m.drainEffects(t)
-	updated, _ := m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(time.Second)
+	updated, _ := m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
@@ -698,12 +715,15 @@ func TestClickOnSelectedGroupTogglesCollapse(t *testing.T) {
 
 	line := paintedGroupLines(t, m, "work")[0]
 	y0, _ := m.bodyYRange()
+	ctx := m.railMouseContext()
+	ctx.Now = time.Unix(1, 0)
 	press := tea.MouseMsg{X: 2, Y: y0 + line, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
-	updated, _ := m.handleMouse(press)
+	updated, _ := m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
-	updated, _ = m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
@@ -714,11 +734,13 @@ func TestClickOnSelectedGroupTogglesCollapse(t *testing.T) {
 	line = paintedGroupLines(t, m, "work")[0]
 	y0, _ = m.bodyYRange()
 	press.Y = y0 + line
-	updated, _ = m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
-	updated, _ = m.handleMouse(press)
+	ctx.Now = ctx.Now.Add(100 * time.Millisecond)
+	updated, _ = m.listPress(press, ctx)
 	m.drainEffects(t)
 	m = updated.(*Model)
 	m.drainEffects(t)
@@ -1647,7 +1669,7 @@ func TestMessagesLegendOpensNoticesByMouseAndKey(t *testing.T) {
 				m := buildModel(t)
 				m.layout.width, m.layout.height, m.prefs.fullLayout = width, 34, full
 				m.prefs.hideStats = true
-				m.services.listKeys = m.services.listKeys.With(keybind.Messages, bindingOf(t, binding))
+				m.services.listKeys = m.services.listKeys.With(keybind.Messages, keybindtest.Binding(t, binding))
 				x, y := messagesCell(t, m)
 				if _, ok := m.layout.keyHits.At(x, y); !ok {
 					t.Fatalf("full=%v width=%d binding=%s: painted messages entry misses its hit box %+v", full, width, binding, m.layout.keyHits)
@@ -1716,7 +1738,9 @@ func TestMessagesLegendClickOnlyOpensFromTheList(t *testing.T) {
 		{"search", func(m *Model) { m.rail.SetSearch(m.rail.Search(), true) }, func(m *Model) bool { return m.rail.Searching() }},
 		{"quick prompt", func(m *Model) { m.openQuickMode() }, func(m *Model) bool { return (m.quick() != nil) }},
 		{"resize", func(m *Model) { m.enterResizeMode() }, func(m *Model) bool { return m.layout.split.ResizeMode }},
-		{"messages key off", func(m *Model) { m.services.listKeys = m.services.listKeys.With(keybind.Messages, bindingOf(t)) }, func(*Model) bool { return true }},
+		{"messages key off", func(m *Model) {
+			m.services.listKeys = m.services.listKeys.With(keybind.Messages, keybindtest.Binding(t))
+		}, func(*Model) bool { return true }},
 		{"settings", func(m *Model) { m.openSettings() }, func(m *Model) bool { return m.settingsOpen() }},
 		{"short terminal", func(m *Model) { m.layout.height = 2 }, func(*Model) bool { return true }},
 	} {
@@ -2197,9 +2221,7 @@ func surfaceName(s uisurface.Surface) string {
 func declaredSurfaces(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, err)
 	dirs := []string{"."}
 	for _, entry := range entries {
 		if entry.IsDir() && entry.Name() != "testdata" {
@@ -2268,8 +2290,8 @@ func TestSettingsWheelReachesSymbolsAndDocsInShortWindows(t *testing.T) {
 			if m, _ = clickBody(t, m, "symbols"); m.prefs.glyphMode != presentation.GlyphModeBasic {
 				t.Fatal("revealed symbols row was not clickable")
 			}
-			// The environments row between them waits for a profile.
-			for range uisettings.FieldDocs - uisettings.FieldGlyphs - 1 {
+			// The agent icons and environments rows between them are hidden.
+			for range uisettings.FieldDocs - uisettings.FieldGlyphs - 2 {
 				m = wheelOnCard(m, tea.MouseButtonWheelDown)
 			}
 			if m.settingsCard().State().Field != uisettings.FieldDocs || !paints(m, "docs") {
@@ -2283,8 +2305,8 @@ func TestSettingsWheelReachesSymbolsAndDocsInShortWindows(t *testing.T) {
 			if opened != docsURL {
 				t.Fatal("docs click did not follow the scrolled row")
 			}
-			// The environments row between them waits for a profile.
-			for range uisettings.FieldDocs - uisettings.FieldGlyphs - 1 {
+			// The agent icons and environments rows between them are hidden.
+			for range uisettings.FieldDocs - uisettings.FieldGlyphs - 2 {
 				m = wheelOnCard(m, tea.MouseButtonWheelUp)
 			}
 			if m.settingsCard().State().Field != uisettings.FieldGlyphs || !paints(m, "symbols") {
@@ -2425,8 +2447,7 @@ func stopMouseTracking(t *testing.T, driver *tmux.Driver, sessID string) {
 
 func waitForMouseFlag(t *testing.T, driver *tmux.Driver, sessID, want string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	if !testenv.WaitFor(5*time.Second, func() bool {
 		cmd := exec.Command(tmux.Binary, "-L", driver.SocketName(),
 			"display-message", "-p", "-t", tmux.PaneTarget(sessID), "#{mouse_any_flag}")
 		if runtime.GOOS == "windows" {
@@ -2435,24 +2456,18 @@ func waitForMouseFlag(t *testing.T, driver *tmux.Driver, sessID, want string) {
 			cmd.Env = append(os.Environ(), "PSMUX_NO_WARM=1")
 		}
 		out, err := cmd.Output()
-		if err == nil && strings.TrimSpace(string(out)) == want {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+		return err == nil && strings.TrimSpace(string(out)) == want
+	}) {
+		t.Fatalf("mouse_any_flag never reached %q", want)
 	}
-	t.Fatalf("mouse_any_flag never reached %q", want)
 }
 
 func paneGains(t *testing.T, driver *tmux.Driver, sessID, want string) bool {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if pane, err := driver.CapturePane(sessID); err == nil && strings.Contains(pane, want) {
-			return true
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return false
+	return testenv.WaitFor(2*time.Second, func() bool {
+		pane, err := driver.CapturePane(sessID)
+		return err == nil && strings.Contains(pane, want)
+	})
 }
 
 func TestClickOnListFooterGroupKeyOpensTheCard(t *testing.T) {
@@ -2903,9 +2918,7 @@ func TestPreviewPressFocusesOnlyALiveSession(t *testing.T) {
 		{"full screen", func(m *Model) { m.prefs.fullLayout = true }},
 	} {
 		m := buildModel(t)
-		if err := m.services.store.CreateGroup("work", ""); err != nil {
-			t.Fatal(err)
-		}
+		testenv.Must(t, m.services.store.CreateGroup("work", ""))
 		m.applyCmd(t, m.refreshCmd())
 		createSession(t, m, "alpha", t.TempDir(), "work")
 		m.selectSessionRow(t, "alpha")

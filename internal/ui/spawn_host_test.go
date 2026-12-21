@@ -3,6 +3,14 @@ package ui
 import (
 	"errors"
 
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
 	"github.com/YoanWai/agent-manager/internal/config"
 	uidialogs "github.com/YoanWai/agent-manager/internal/ui/dialogs"
 	uisettings "github.com/YoanWai/agent-manager/internal/ui/settings"
@@ -10,12 +18,8 @@ import (
 	uilaunch "github.com/YoanWai/agent-manager/internal/ui/spawn/launch"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
-	"sync"
-	"testing"
+
+	"github.com/YoanWai/agent-manager/internal/testenv"
 )
 
 func TestDefaultToolFallsBackWhenSettingStale(t *testing.T) {
@@ -130,7 +134,7 @@ func TestSpawnWorktreeBranchesFromTheGroupBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if got, want := gitOutput(t, sessions[0].Cwd, "rev-parse", "HEAD"), gitOutput(t, repo, "rev-parse", "develop"); got != want {
+	if got, want := testenv.GitOutput(t, sessions[0].Cwd, "rev-parse", "HEAD"), testenv.GitOutput(t, repo, "rev-parse", "develop"); got != want {
 		t.Fatalf("worktree starts at %s, want the inherited base develop at %s", got, want)
 	}
 }
@@ -160,7 +164,7 @@ func TestFormShowsAndFetchesTheWorktreeBase(t *testing.T) {
 		t.Fatalf("form should name the base while it fetches, got %q", view)
 	}
 	m.recordBaseFetch(next().(uilaunch.BaseFetchedMsg))
-	if got, want := gitOutput(t, clone, "rev-parse", "origin/main"), gitOutput(t, remote, "rev-parse", "HEAD"); got != want {
+	if got, want := testenv.GitOutput(t, clone, "rev-parse", "origin/main"), testenv.GitOutput(t, remote, "rev-parse", "HEAD"); got != want {
 		t.Fatalf("origin/main = %s after the fetch, want %s", got, want)
 	}
 	// The repo answer lasts worktreeLookupTTL, which a slow fetch can
@@ -180,7 +184,7 @@ func TestSettingsFetchOnSpawnTurnsTheFetchOff(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "clone")
 	runGit(t, remote, "clone", "-q", remote, clone)
 	runGit(t, remote, "commit", "-q", "--allow-empty", "-m", "after the clone")
-	cached := gitOutput(t, clone, "rev-parse", "origin/main")
+	cached := testenv.GitOutput(t, clone, "rev-parse", "origin/main")
 
 	m.openSettings()
 	for m.settingsCard().State().Field != uisettings.FieldBaseFetch {
@@ -210,7 +214,7 @@ func TestSettingsFetchOnSpawnTurnsTheFetchOff(t *testing.T) {
 	if view := m.viewForm(); !strings.Contains(view, "origin/main (auto)") || strings.Contains(view, "fetch") {
 		t.Fatalf("the base row should name the base alone, got %q", view)
 	}
-	if got := gitOutput(t, clone, "rev-parse", "origin/main"); got != cached {
+	if got := testenv.GitOutput(t, clone, "rev-parse", "origin/main"); got != cached {
 		t.Fatalf("origin/main moved to %s with the fetch off, want %s", got, cached)
 	}
 }
@@ -232,8 +236,13 @@ func TestFormMarksAFailedBaseFetch(t *testing.T) {
 	m.handleMsg(m.formWorktreeProbeCmd(false)())
 	next := m.recordBaseFetch(m.refreshSpawnBase()().(uilaunch.BaseFetchedMsg))
 	m.recordBaseFetch(next().(uilaunch.BaseFetchedMsg))
+	dir := m.formSpawnDir()
+	answer := m.ledger.spawner.WorktreeRepos[dir]
+	answer.At = time.Now().Add(-24 * time.Hour)
+	m.ledger.spawner.WorktreeRepos[dir] = answer
+
 	if view := m.viewForm(); !strings.Contains(view, "origin/main (auto) · fetch failed") {
-		t.Fatalf("form should say the base was not refreshed, got %q", view)
+		t.Fatalf("form should say the base was not refreshed, got %q (repo=%+v fetch=%+v)", view, answer, m.ledger.spawner.BaseFetch(dir, m.groupBase(m.selectedGroupPath())))
 	}
 }
 
@@ -369,9 +378,7 @@ func TestFormHiddenLastToolFallsBackToFirstEnabled(t *testing.T) {
 	pickFormTool(t, m, "ready-tool")
 	m.form().SeedWorktree(true)
 	submitFormSession(t, m, "first")
-	if err := m.services.store.SetHiddenTools(map[string]bool{"ready-tool": true}); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, m.services.store.SetHiddenTools(map[string]bool{"ready-tool": true}))
 
 	m.applyTestMsg(t, m.openForm()())
 	if got := m.form().Tool(); got != "claude" {
@@ -398,9 +405,7 @@ func TestLastSpawnToolBecomesSettingsDefault(t *testing.T) {
 
 	_, close := m.closeSettings()
 	m.applyCmd(t, close)
-	if err := m.services.store.SetDefaultTool("claude"); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, m.services.store.SetDefaultTool("claude"))
 	m.applyTestMsg(t, m.openForm()())
 	if got := m.form().Tool(); got != "claude" {
 		t.Fatalf("form tool = %q, want the default changed in settings after the spawn", got)
@@ -409,9 +414,7 @@ func TestLastSpawnToolBecomesSettingsDefault(t *testing.T) {
 
 func TestQuickSpawnToolBecomesSettingsDefault(t *testing.T) {
 	m := buildModel(t)
-	if err := m.services.store.CreateGroup("backend", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, m.services.store.CreateGroup("backend", t.TempDir()))
 	m.applyCmd(t, m.refreshCmd())
 	m.selectGroupRow(t, "backend")
 	m.openQuickMode()
@@ -494,9 +497,7 @@ func TestWorktreeCapabilityExpiresSoAFreshRepoIsSeen(t *testing.T) {
 	root := t.TempDir()
 	dir, seed := filepath.Join(root, "repo"), filepath.Join(root, "seed")
 	for _, path := range []string{dir, seed} {
-		if err := os.MkdirAll(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testenv.Must(t, os.MkdirAll(path, 0o755))
 	}
 	// git init can outlast worktreeLookupTTL on Windows, so the repo is built
 	// before the answer is cached and only moved into place after.
@@ -507,9 +508,7 @@ func TestWorktreeCapabilityExpiresSoAFreshRepoIsSeen(t *testing.T) {
 	if capable, known := m.cachedWorktreeCapability(dir); !known || capable {
 		t.Fatalf("plain directory cache = capable %t known %t", capable, known)
 	}
-	if err := os.Rename(filepath.Join(seed, ".git"), filepath.Join(dir, ".git")); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, os.Rename(filepath.Join(seed, ".git"), filepath.Join(dir, ".git")))
 	if capable, known := m.cachedWorktreeCapability(dir); !known || capable {
 		t.Fatalf("fresh cache changed without a probe: capable %t known %t", capable, known)
 	}
@@ -604,9 +603,7 @@ func TestFormWorktreeStaysOnInRepoDir(t *testing.T) {
 	t.Parallel()
 	m := buildModel(t)
 	repo := filepath.Join(t.TempDir(), "repo")
-	if err := os.MkdirAll(repo, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, os.MkdirAll(repo, 0o755))
 	initGitRepo(t, repo)
 	if err := m.services.store.SetSetting(uisettings.WorktreeSetting, "on"); err != nil {
 		t.Fatalf("set setting: %v", err)
