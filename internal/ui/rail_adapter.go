@@ -626,7 +626,7 @@ func (m *Model) applyRailEffect(result uirailpersist.Result, request uirailpersi
 			m.materializeGroupsLocal(mutation.GroupSiblings)
 			m.swapGroupInventory(mutation.Path, mutation.TargetPath)
 		case uirail.SwapConnection:
-			m.ssh.Swap(mutation.Host, mutation.TargetHost)
+			m.ssh.AdoptOrder(result.Connections)
 		case uirail.MoveGroup:
 			m.renameGroupLocally(mutation.Path, result.NewPath, request.Dir, request.Worktree, request.Base, request.Env)
 		}
@@ -647,7 +647,12 @@ func (m *Model) applyRailEffect(result uirailpersist.Result, request uirailpersi
 		}
 		m.effects.Main.Pending = pending
 	}
-	follow := m.rail.ApplyMutation(mutation, err)
+	var follow uirail.Decision
+	if err == nil && mutation.Kind == uirail.SwapConnection {
+		follow = m.rail.ApplyConnectionOrder(mutation, m.ssh.RailHosts())
+	} else {
+		follow = m.rail.ApplyMutation(mutation, err)
+	}
 	m.queueRail(follow.Mutations, chain, true)
 	follow.Mutations = nil
 	_, cmd := m.applyRailDecision(follow)

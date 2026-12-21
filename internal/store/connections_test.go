@@ -169,8 +169,13 @@ func TestSwapConnectionOrderSurvivesReopen(t *testing.T) {
 	for _, name := range []string{"a", "b", "c"} {
 		st.AddConnection(Connection{Name: name, Destination: name})
 	}
-	if err := st.SwapConnectionOrder("a", "c"); err != nil {
+	saved, err := st.SwapConnectionOrder("a", "c")
+	if err != nil {
 		t.Fatalf("swap: %v", err)
+	}
+	want := []Connection{{Name: "c", Destination: "c"}, {Name: "b", Destination: "b"}, {Name: "a", Destination: "a"}}
+	if !slices.Equal(saved, want) {
+		t.Fatalf("saved = %v, want %v", saved, want)
 	}
 	st.Close()
 	reopened, err := Open(path)
@@ -193,7 +198,7 @@ func TestSwapConnectionOrderBreaksTies(t *testing.T) {
 	if _, err := st.db.Exec(`UPDATE connections SET position = 0`); err != nil {
 		t.Fatalf("tie: %v", err)
 	}
-	if err := st.SwapConnectionOrder("a", "b"); err != nil {
+	if _, err := st.SwapConnectionOrder("a", "b"); err != nil {
 		t.Fatalf("swap: %v", err)
 	}
 	if got := connectionNames(t, st); !slices.Equal(got, []string{"b", "a", "c"}) {
@@ -207,11 +212,30 @@ func TestSwapConnectionOrderRefusesAMissingConnection(t *testing.T) {
 		st.AddConnection(Connection{Name: name, Destination: name})
 	}
 	for _, pair := range [][2]string{{"a", "ghost"}, {"ghost", "a"}} {
-		if err := st.SwapConnectionOrder(pair[0], pair[1]); !errors.Is(err, ErrConnectionNotFound) {
+		if saved, err := st.SwapConnectionOrder(pair[0], pair[1]); saved != nil || !errors.Is(err, ErrConnectionNotFound) {
 			t.Errorf("swap %v err = %v", pair, err)
 		}
 	}
 	if got := connectionNames(t, st); !slices.Equal(got, []string{"a", "b"}) {
 		t.Fatalf("names = %v", got)
+	}
+}
+
+func TestSwapConnectionOrderRollsBackOnWriteFailure(t *testing.T) {
+	st := newTestStore(t)
+	for _, name := range []string{"a", "b", "c"} {
+		if err := st.AddConnection(Connection{Name: name, Destination: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER refuse_connection_order BEFORE UPDATE OF position ON connections
+		WHEN old.name = 'a' BEGIN SELECT RAISE(FAIL, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := st.SwapConnectionOrder("a", "c"); err == nil || saved != nil {
+		t.Fatalf("failed swap returned %v, %v", saved, err)
+	}
+	if got := connectionNames(t, st); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("failed swap changed order: %v", got)
 	}
 }

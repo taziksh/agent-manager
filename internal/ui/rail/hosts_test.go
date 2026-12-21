@@ -1,6 +1,8 @@
 package rail
 
 import (
+	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -206,7 +208,15 @@ func hostNames(m Model) []string {
 // has them.
 func applied(m *Model, decision Decision) {
 	for _, mutation := range decision.Mutations {
-		m.ApplyMutation(mutation, nil)
+		if mutation.Kind == SwapConnection {
+			saved := cloneSnapshot(m.snapshot)
+			from := slices.IndexFunc(saved.Hosts, func(host Host) bool { return host.Name == mutation.Host })
+			to := slices.IndexFunc(saved.Hosts, func(host Host) bool { return host.Name == mutation.TargetHost })
+			saved.Hosts[from], saved.Hosts[to] = saved.Hosts[to], saved.Hosts[from]
+			m.ApplyConnectionOrder(mutation, saved.Hosts)
+		} else {
+			m.ApplyMutation(mutation, nil)
+		}
 	}
 }
 
@@ -411,5 +421,86 @@ func TestCompatibleConnectionFoldsUseTheSelectedMarks(t *testing.T) {
 				t.Fatalf("%s folded=%t connection=%q", mode, folded, got)
 			}
 		}
+	}
+}
+
+func TestConnectionUndoReversesTheSavedSwapAfterAStaleDrag(t *testing.T) {
+	model := New(nil)
+	snapshot := threeConnections()
+	model.Reconcile(snapshot)
+	model.Focus(Selection{Kind: ConnectionRow, Host: "box"})
+	model.enterReorder("c:box")
+	requests := model.planDrag(Selection{Kind: ConnectionRow, Host: "lab"})
+	if len(requests) != 2 {
+		t.Fatalf("drag requests = %v", requests)
+	}
+	// Another manager has moved lab ahead of box before the first write.
+	snapshot.Hosts[0], snapshot.Hosts[2] = snapshot.Hosts[2], snapshot.Hosts[0]
+	for _, request := range requests {
+		from := slices.IndexFunc(snapshot.Hosts, func(host Host) bool { return host.Name == request.Host })
+		to := slices.IndexFunc(snapshot.Hosts, func(host Host) bool { return host.Name == request.TargetHost })
+		snapshot.Hosts[from], snapshot.Hosts[to] = snapshot.Hosts[to], snapshot.Hosts[from]
+		model.ApplyConnectionOrder(request, snapshot.Hosts)
+	}
+	if got := hostNames(model); !slices.Equal(got, []string{"box", "lab", "gpu"}) {
+		t.Fatalf("dragged = %v", got)
+	}
+	undo := model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, KeyContext{ListKeys: keybind.DefaultList()})
+	if len(undo.Mutations) != 2 || undo.Mutations[0].TargetHost != "lab" || undo.Mutations[1].TargetHost != "gpu" {
+		t.Fatalf("undo = %+v", undo)
+	}
+	applied(&model, undo)
+	if got := hostNames(model); !slices.Equal(got, []string{"lab", "gpu", "box"}) || model.Reordering() {
+		t.Fatalf("undo = %v, reordering = %t", got, model.Reordering())
+	}
+	snapshot.Hosts[0].Name = "changed by caller"
+	if got := hostNames(model); slices.Contains(got, "changed by caller") {
+		t.Fatal("saved order retained the caller's snapshot")
+	}
+}
+
+func TestConnectionCompletionDoesNotJoinANewerLift(t *testing.T) {
+	for _, nextHost := range []string{"box", "gpu"} {
+		t.Run(nextHost, func(t *testing.T) {
+			model := New(nil)
+			snapshot := threeConnections()
+			model.Reconcile(snapshot)
+			model.Focus(Selection{Kind: ConnectionRow, Host: "box"})
+			model.enterReorder("c:box")
+			request := model.stepLifted(1).Mutations[0]
+			model.finishReorder()
+			model.Focus(Selection{Kind: ConnectionRow, Host: nextHost})
+			model.enterReorder("c:" + nextHost)
+			snapshot.Hosts[0], snapshot.Hosts[1] = snapshot.Hosts[1], snapshot.Hosts[0]
+			model.ApplyConnectionOrder(request, snapshot.Hosts)
+			undo := model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, KeyContext{ListKeys: keybind.DefaultList()})
+			if len(undo.Mutations) != 0 || model.Reordering() {
+				t.Fatalf("new lift adopted an older swap: %+v", undo)
+			}
+		})
+	}
+}
+
+func TestFailedConnectionUndoKeepsItsHistory(t *testing.T) {
+	model := New(nil)
+	model.Reconcile(threeConnections())
+	model.Focus(Selection{Kind: ConnectionRow, Host: "box"})
+	model.enterReorder("c:box")
+	applied(&model, model.stepLifted(1))
+	undo := model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, KeyContext{ListKeys: keybind.DefaultList()})
+	failure := model.ApplyMutation(undo.Mutations[0], fmt.Errorf("connection removed"))
+	if failure.Error != "connection removed" || !model.Reordering() {
+		t.Fatalf("failed undo = %+v, lifted = %t", failure, model.Reordering())
+	}
+	if got := hostNames(model); !slices.Equal(got, []string{"gpu", "box", "lab"}) {
+		t.Fatalf("failed undo changed rows: %v", got)
+	}
+	retry := model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, KeyContext{ListKeys: keybind.DefaultList()})
+	if !reflect.DeepEqual(retry.Mutations, undo.Mutations) {
+		t.Fatalf("retry lost the failed swap: %v, want %v", retry.Mutations, undo.Mutations)
+	}
+	applied(&model, retry)
+	if got := hostNames(model); !slices.Equal(got, []string{"box", "gpu", "lab"}) || model.Reordering() {
+		t.Fatalf("retried undo = %v, lifted = %t", got, model.Reordering())
 	}
 }

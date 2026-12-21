@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"github.com/YoanWai/agent-manager/internal/remote"
+	uiconnections "github.com/YoanWai/agent-manager/internal/ui/connections"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -96,5 +99,120 @@ func TestReorderingPastARemovedConnectionReportsIt(t *testing.T) {
 	}
 	if got := listedConnections(m); !slices.Equal(got, []string{"box", "gpu"}) {
 		t.Errorf("listed = %v", got)
+	}
+}
+
+func railConnections(m *Model) []string {
+	var names []string
+	for _, row := range m.rail.Rows() {
+		if row.Kind == uirail.ConnectionRow {
+			names = append(names, row.Host)
+		}
+	}
+	return names
+}
+
+func TestConnectionReorderAfterAnotherManager(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	m := buildModelWithStorePath(t, path)
+	for _, name := range []string{"box", "gpu", "lab"} {
+		if err := m.services.store.AddConnection(store.Connection{Name: name, Destination: "me@" + name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, err := m.services.store.Connections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeSSH{snapshot: boxSnapshot()}
+	m.ssh = uilink.New(testRemoteClient(t, remote.WithRunner(fake.run)), stored)
+	m.rebuildRows()
+	generation := m.ssh.Gen()
+	var refreshes []tea.Cmd
+	for _, name := range []string{"box", "gpu", "lab"} {
+		setHost(m, name, uiconnections.Host{OK: true, Groups: []uiconnections.Group{{Path: name}}})
+		refreshes = append(refreshes, m.ssh.PollHost(name))
+	}
+	other, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	if _, err := other.SwapConnectionOrder("box", "lab"); err != nil {
+		t.Fatal(err)
+	}
+	m.rail.Focus(boxRow)
+	m.pressList(t, "J")
+	want := []string{"lab", "box", "gpu"}
+	for label, got := range map[string][]string{
+		"stored": storedConnections(t, m), "listed": listedConnections(m), "rail": railConnections(m),
+	} {
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s = %v, want %v", label, got, want)
+		}
+	}
+	if m.ssh.Gen() != generation {
+		t.Fatal("an order change invalidated refresh generations")
+	}
+	for index, name := range []string{"box", "gpu", "lab"} {
+		if state := hostState(m, name); !slices.Equal(state.Groups, []uiconnections.Group{{Path: name}}) {
+			t.Fatalf("%s lost its last refresh: %+v", name, state)
+		}
+		message := refreshes[index]().(uilink.RefreshMsg)
+		if !m.ssh.Refreshed(message.Host, message.Gen, message.State) {
+			t.Fatalf("%s lost its in-flight refresh", name)
+		}
+	}
+	m.pressList(t, "K")
+	want = []string{"box", "lab", "gpu"}
+	if got := storedConnections(t, m); !slices.Equal(got, want) || !slices.Equal(railConnections(m), want) {
+		t.Fatalf("K stored = %v, rail = %v", got, railConnections(m))
+	}
+}
+
+func TestConnectionReorderAdoptsConcurrentListChanges(t *testing.T) {
+	for _, change := range []string{"add", "remove", "repoint"} {
+		t.Run(change, func(t *testing.T) {
+			m := connectionsModel(t, &fakeSSH{}, "box", "gpu", "lab")
+			generation := m.ssh.Gen()
+			refresh := m.ssh.PollHost("box")
+			var err error
+			want := []string{"gpu", "box", "lab"}
+			switch change {
+			case "add":
+				err = m.services.store.AddConnection(store.Connection{Name: "new", Destination: "me@new"})
+				want = append(want, "new")
+			case "remove":
+				err = m.services.store.DeleteConnection("lab")
+				want = want[:2]
+			case "repoint":
+				err = m.services.store.UpdateConnection("lab", store.Connection{Name: "lab", Destination: "me@other"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.rail.Focus(boxRow)
+			m.pressList(t, "J")
+			if got := storedConnections(t, m); !slices.Equal(got, want) ||
+				!slices.Equal(listedConnections(m), want) || !slices.Equal(railConnections(m), want) {
+				t.Fatalf("stored = %v, listed = %v, rail = %v, want %v", got, listedConnections(m), railConnections(m), want)
+			}
+			stored, err := m.services.store.Connections()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(m.ssh.Client.Connections(), m.ssh.List()) {
+				t.Fatal("SSH client retained the old destinations")
+			}
+			for index, conn := range stored {
+				if remote.Connection(conn) != m.ssh.List()[index] {
+					t.Fatal("connection destination was not adopted")
+				}
+			}
+			message := refresh().(uilink.RefreshMsg)
+			if message.Gen != generation || !m.ssh.Refreshed(message.Host, message.Gen, message.State) {
+				t.Fatal("unchanged box lost its refresh across a list change")
+			}
+		})
 	}
 }

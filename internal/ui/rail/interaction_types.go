@@ -31,14 +31,15 @@ type autoscrollState struct {
 }
 
 type reorderState struct {
-	active     bool
-	lift       int
-	key        string
-	dragging   bool
-	moved      bool
-	offset     int
-	drop       *dropTarget
-	autoscroll autoscrollState
+	active          bool
+	lift            int
+	key             string
+	dragging        bool
+	moved           bool
+	offset          int
+	connectionSwaps []Mutation
+	drop            *dropTarget
+	autoscroll      autoscrollState
 }
 
 type menuItem struct {
@@ -144,6 +145,7 @@ type Mutation struct {
 	TargetHost    string
 	Collapsed     []string
 	HostCollapsed []HostFold
+	Lift          int
 	OffsetDelta   int
 	Refresh       bool
 	FinishReorder bool

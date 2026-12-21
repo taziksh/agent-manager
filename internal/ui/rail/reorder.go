@@ -43,7 +43,7 @@ func (m Model) swapRequest(row treeRow, delta int) (Mutation, bool) {
 	}
 	switch row.kind {
 	case ConnectionRow:
-		return Mutation{Kind: SwapConnection, Host: row.host, TargetHost: target.host, OffsetDelta: delta}, true
+		return Mutation{Kind: SwapConnection, Host: row.host, TargetHost: target.host, Lift: m.reorder.lift, OffsetDelta: delta}, true
 	case GroupRow:
 		return Mutation{
 			Kind:          SwapGroup,
@@ -96,6 +96,21 @@ func (m Model) knownGroupSiblings(parent string) []string {
 	return append([]string(nil), childIndex(groupClosure(m.snapshot.Groups, m.snapshot.Sessions), m.snapshot.Groups)[parent]...)
 }
 
+func (m *Model) ApplyConnectionOrder(request Mutation, hosts []Host) Decision {
+	snapshot := m.snapshot
+	snapshot.Hosts = hosts
+	m.Reconcile(snapshot)
+	if m.reorder.active && request.Lift == m.reorder.lift {
+		swaps := m.reorder.connectionSwaps
+		if len(swaps) > 0 && swaps[len(swaps)-1].Host == request.Host && swaps[len(swaps)-1].TargetHost == request.TargetHost {
+			m.reorder.connectionSwaps = swaps[:len(swaps)-1]
+		} else {
+			m.reorder.connectionSwaps = append(swaps, request)
+		}
+	}
+	return m.ApplyMutation(request, nil)
+}
+
 func (m *Model) ApplyMutation(request Mutation, mutationErr error) Decision {
 	if mutationErr != nil {
 		return Decision{Consumed: true, Error: mutationErr.Error()}
@@ -108,8 +123,6 @@ func (m *Model) ApplyMutation(request Mutation, mutationErr error) Decision {
 	case SwapGroup:
 		m.materializeGroupsLocal(request.GroupSiblings)
 		m.swapGroupLocal(request.Path, request.TargetPath)
-	case SwapConnection:
-		m.swapConnectionLocal(request.Host, request.TargetHost)
 	case PlaceSession, PlaceSessionBefore, MoveGroup:
 		if request.Group != "" && m.collapsed[request.Group] {
 			m.collapsed[request.Group] = false
@@ -120,11 +133,12 @@ func (m *Model) ApplyMutation(request Mutation, mutationErr error) Decision {
 			return Decision{Consumed: true, Refresh: request.Refresh, Selection: selectedOf(m), Mutations: []Mutation{m.saveFolds()}}
 		}
 	}
-	if request.OffsetDelta != 0 && m.reorder.active {
+	sameLift := request.Kind != SwapConnection || request.Lift == m.reorder.lift
+	if request.OffsetDelta != 0 && m.reorder.active && sameLift {
 		m.reorder.offset += request.OffsetDelta
 		m.reorder.moved = true
 	}
-	if request.FinishReorder {
+	if request.FinishReorder && sameLift {
 		m.finishReorder()
 	}
 	m.rebuildRows()
@@ -231,6 +245,16 @@ func (m *Model) stepLifted(delta int) Decision {
 }
 
 func (m Model) planUndo() []Mutation {
+	if row, ok := m.row(); ok && row.kind == ConnectionRow {
+		var requests []Mutation
+		for index := len(m.reorder.connectionSwaps) - 1; index >= 0; index-- {
+			request := m.reorder.connectionSwaps[index]
+			request.OffsetDelta = -request.OffsetDelta
+			request.FinishReorder = index == 0
+			requests = append(requests, request)
+		}
+		return requests
+	}
 	scratch := m
 	scratch.snapshot = cloneSnapshot(m.snapshot)
 	scratch.rows = append([]treeRow(nil), m.rows...)

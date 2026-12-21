@@ -61,8 +61,10 @@ type poll struct {
 // changes, so a refresh of a connection since removed or repointed cannot
 // land on the list that replaced it.
 type Connections struct {
-	list    []remote.Connection
-	gen     uint64
+	list []remote.Connection
+	gen  uint64
+	// Unchanged destinations can accept refreshes from an earlier list generation.
+	since   map[string]uint64
 	hosts   map[string]Host
 	polling map[string]bool
 	polls   map[string]poll
@@ -83,21 +85,41 @@ func (c *Connections) SetList(list []remote.Connection) {
 		}
 	}
 	c.hosts = kept
+	c.since = make(map[string]uint64, len(list))
+	for _, conn := range list {
+		c.since[conn.Name] = c.gen
+	}
 	c.polling = map[string]bool{}
 	c.polls = map[string]poll{}
 	c.owed = map[string]bool{}
 }
 
-// Swap exchanges two connections' places. The hosts are the same, so a
-// refresh in flight still lands.
-func (c *Connections) Swap(name, target string) {
-	named := func(want string) func(remote.Connection) bool {
-		return func(conn remote.Connection) bool { return conn.Name == want }
+// AdoptOrder keeps refreshes for unchanged destinations while adopting a saved list.
+func (c *Connections) AdoptOrder(list []remote.Connection) {
+	kept := make(map[string]bool, len(list))
+	for _, conn := range list {
+		if slices.Contains(c.list, conn) {
+			kept[conn.Name] = true
+		}
 	}
-	from, to := slices.IndexFunc(c.list, named(name)), slices.IndexFunc(c.list, named(target))
-	if from >= 0 && to >= 0 {
-		c.list[from], c.list[to] = c.list[to], c.list[from]
+	if len(kept) != len(list) {
+		c.gen++
 	}
+	for _, conn := range c.list {
+		if !kept[conn.Name] {
+			delete(c.hosts, conn.Name)
+			delete(c.polling, conn.Name)
+			delete(c.polls, conn.Name)
+			delete(c.owed, conn.Name)
+			delete(c.since, conn.Name)
+		}
+	}
+	for _, conn := range list {
+		if !kept[conn.Name] {
+			c.since[conn.Name] = c.gen
+		}
+	}
+	c.list = slices.Clone(list)
 }
 
 func (c *Connections) List() []remote.Connection { return c.list }
@@ -166,7 +188,8 @@ func (c *Connections) TakeOwed(host string) bool {
 // and reports whether it landed. Rows that came back the same double the
 // host's wait before its next poll, unless a refresh is owed.
 func (c *Connections) Refreshed(host string, gen uint64, state Host) bool {
-	if gen != c.gen {
+	since, listed := c.since[host]
+	if !listed || gen < since || gen > c.gen {
 		return false
 	}
 	delete(c.polling, host)
