@@ -333,10 +333,8 @@ func TestQuitAfterEscDuringASavingConnectionMoveWaitsForTheUndo(t *testing.T) {
 	if !m.effects.Quitting {
 		t.Fatal("ctrl+c did not start quitting")
 	}
-	if quit != nil {
-		if _, done := quit().(tea.QuitMsg); done {
-			t.Fatal("quit before the saving move landed")
-		}
+	if quit != nil && quits(quit()) {
+		t.Fatal("quit before the saving move landed")
 	}
 	job := m.effects.Main.Active
 	if job == nil {
@@ -347,10 +345,8 @@ func TestQuitAfterEscDuringASavingConnectionMoveWaitsForTheUndo(t *testing.T) {
 	if m.effects.Main.Active == nil && len(m.effects.Main.Pending) == 0 {
 		t.Fatal("the deferred undo was not queued when the move landed")
 	}
-	if settled != nil {
-		if _, done := settled().(tea.QuitMsg); done {
-			t.Fatal("quit before the deferred undo ran")
-		}
+	if settled != nil && quits(settled()) {
+		t.Fatal("quit before the deferred undo ran")
 	}
 	before := len(m.effects.Main.Pending)
 	m.queueRail([]uirail.Mutation{{Kind: uirail.SwapConnection, Host: "gpu", TargetHost: "lab"}}, 0, false)
