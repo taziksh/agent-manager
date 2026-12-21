@@ -216,3 +216,40 @@ func TestConnectionReorderAdoptsConcurrentListChanges(t *testing.T) {
 		})
 	}
 }
+
+// Escape pressed before a dragged connection's move is saved still puts
+// the connection back once the move lands.
+func TestEscBeforeAConnectionMoveSavesPutsItBack(t *testing.T) {
+	m := connectionsModel(t, &fakeSSH{}, "box", "gpu", "lab")
+	preparedView(m)
+	y0, _ := m.bodyYRange()
+	line := func(host string) int {
+		for index, painted := range m.layout.displayedRail.Lines {
+			if painted.HitOK && painted.Hit == (uirail.Selection{Kind: uirail.ConnectionRow, Host: host}) {
+				return y0 + index
+			}
+		}
+		t.Fatalf("test setup: %s is not painted", host)
+		return 0
+	}
+	press := tea.MouseMsg{X: m.layout.displayedRail.Handles["c:box"], Y: line("box"), Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+	m.handleMouse(press)
+	if !m.rail.Reordering() {
+		t.Fatal("a press on the handle should lift box")
+	}
+	move := press
+	move.Y, move.Action = line("gpu"), tea.MouseActionMotion
+	m.handleMouse(move)
+	if !m.railMutationPending() {
+		t.Fatal("test setup: the move saved before Escape")
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m.drainEffects(t)
+	want := []string{"box", "gpu", "lab"}
+	if got := storedConnections(t, m); !slices.Equal(got, want) || !slices.Equal(railConnections(m), want) {
+		t.Fatalf("stored = %v, rail = %v, want %v", got, railConnections(m), want)
+	}
+	if m.rail.Reordering() {
+		t.Error("the cancelled lift stayed up")
+	}
+}

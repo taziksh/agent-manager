@@ -38,8 +38,11 @@ type reorderState struct {
 	moved           bool
 	offset          int
 	connectionSwaps []Mutation
-	drop            *dropTarget
-	autoscroll      autoscrollState
+	// cancelling holds an Escape pressed while a move was still saving,
+	// so the undo is planned from the moves that actually landed.
+	cancelling bool
+	drop       *dropTarget
+	autoscroll autoscrollState
 }
 
 type menuItem struct {
@@ -165,6 +168,7 @@ type KeyContext struct {
 	ArrowStep      bool
 	StepInAttaches bool
 	EnterFocuses   bool
+	Saving         bool
 }
 
 type MouseContext struct {

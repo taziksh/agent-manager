@@ -192,9 +192,7 @@ func (m *Model) swapConnectionLocal(name, targetName string) {
 	hosts := m.snapshot.Hosts
 	current := slices.IndexFunc(hosts, func(host Host) bool { return host.Name == name })
 	target := slices.IndexFunc(hosts, func(host Host) bool { return host.Name == targetName })
-	if current >= 0 && target >= 0 {
-		hosts[current], hosts[target] = hosts[target], hosts[current]
-	}
+	hosts[current], hosts[target] = hosts[target], hosts[current]
 }
 
 func (m *Model) enterReorder(key string) {
@@ -216,11 +214,11 @@ func (m *Model) reorderKey(msg tea.KeyMsg, ctx KeyContext) Decision {
 		m.finishReorder()
 		return Decision{Consumed: true}
 	case key == "esc":
-		requests := m.planUndo()
-		if len(requests) == 0 {
-			m.finishReorder()
+		if ctx.Saving {
+			m.reorder.cancelling = true
+			return Decision{Consumed: true}
 		}
-		return Decision{Consumed: true, Mutations: requests}
+		return m.cancelReorder()
 	case key == "up" || action == keybind.Up || action == keybind.ReorderUp:
 		return m.stepLifted(-1)
 	case key == "down" || action == keybind.Down || action == keybind.ReorderDown:
@@ -228,6 +226,24 @@ func (m *Model) reorderKey(msg tea.KeyMsg, ctx KeyContext) Decision {
 	default:
 		return Decision{Consumed: true}
 	}
+}
+
+// SettleCancel runs an Escape that arrived while a move was saving; the
+// host calls it once nothing is.
+func (m *Model) SettleCancel() (Decision, bool) {
+	if !m.reorder.active || !m.reorder.cancelling {
+		return Decision{}, false
+	}
+	return m.cancelReorder(), true
+}
+
+func (m *Model) cancelReorder() Decision {
+	m.reorder.cancelling = false
+	requests := m.planUndo()
+	if len(requests) == 0 {
+		m.finishReorder()
+	}
+	return Decision{Consumed: true, Mutations: requests}
 }
 
 func (m *Model) stepLifted(delta int) Decision {

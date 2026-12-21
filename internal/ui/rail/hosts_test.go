@@ -504,3 +504,33 @@ func TestFailedConnectionUndoKeepsItsHistory(t *testing.T) {
 		t.Fatalf("retried undo = %v, lifted = %t", got, model.Reordering())
 	}
 }
+
+func TestEscWhileAConnectionMoveSavesUndoesItOnceItLands(t *testing.T) {
+	model := New(nil)
+	model.Reconcile(threeConnections())
+	model.Focus(Selection{Kind: ConnectionRow, Host: "box"})
+	model.enterReorder("c:box")
+	pending := model.stepLifted(1)
+	saving := KeyContext{ListKeys: keybind.DefaultList(), Saving: true}
+	if esc := model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, saving); len(esc.Mutations) != 0 || !model.Reordering() {
+		t.Fatalf("esc while saving = %+v, lifted = %t", esc, model.Reordering())
+	}
+	if _, ok := model.SettleCancel(); !ok {
+		t.Fatal("the cancel was dropped before the move landed")
+	}
+	model.enterReorder("c:box")
+	pending = model.stepLifted(1)
+	model.Key(tea.KeyMsg{Type: tea.KeyEsc}, Frame{}, saving)
+	applied(&model, pending)
+	undo, ok := model.SettleCancel()
+	if !ok || len(undo.Mutations) != 1 {
+		t.Fatalf("settled cancel = %+v, %t", undo, ok)
+	}
+	applied(&model, undo)
+	if got := hostNames(model); !slices.Equal(got, []string{"box", "gpu", "lab"}) || model.Reordering() {
+		t.Fatalf("after cancel = %v, lifted = %t", got, model.Reordering())
+	}
+	if _, ok := model.SettleCancel(); ok {
+		t.Error("a settled cancel ran twice")
+	}
+}

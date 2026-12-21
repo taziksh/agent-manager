@@ -656,6 +656,12 @@ func (m *Model) applyRailEffect(result uirailpersist.Result, request uirailpersi
 	m.queueRail(follow.Mutations, chain, true)
 	follow.Mutations = nil
 	_, cmd := m.applyRailDecision(follow)
+	if !m.railMutationPending() {
+		if cancel, ok := m.rail.SettleCancel(); ok {
+			_, settled := m.applyRailDecision(cancel)
+			cmd = tea.Batch(cmd, settled)
+		}
+	}
 	if result.Warning != nil {
 		m.reportErr(result.Warning.Error())
 	}

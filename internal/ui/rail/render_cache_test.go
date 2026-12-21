@@ -257,7 +257,7 @@ func TestRenderCacheNamesEveryInputField(t *testing.T) {
 		{RenderContext{}, "GlyphMode AgentIcons Width Height TerminalWidth TerminalHeight BodyOriginY Theme ListKeys ComfortableRows MouseDisabled Focused EnterFocuses StartupPhase CursorMarker Rename Foot"},
 		{Snapshot{}, "Sessions Groups ArchivedGroups Hosts"},
 		{Host{}, "Name State Err Trouble Groups ArchivedGroups Sessions"},
-		{reorderState{}, "active lift key dragging moved offset connectionSwaps drop autoscroll"},
+		{reorderState{}, "active lift key dragging moved offset connectionSwaps cancelling drop autoscroll"},
 		{rowMenu{}, "active held pressed key title items index anchorX anchorY atRow"},
 	} {
 		kind := reflect.TypeOf(known.value)

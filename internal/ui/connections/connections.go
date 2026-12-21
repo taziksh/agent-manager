@@ -189,7 +189,7 @@ func (c *Connections) TakeOwed(host string) bool {
 // host's wait before its next poll, unless a refresh is owed.
 func (c *Connections) Refreshed(host string, gen uint64, state Host) bool {
 	since, listed := c.since[host]
-	if !listed || gen < since || gen > c.gen {
+	if !listed || gen < since {
 		return false
 	}
 	delete(c.polling, host)
