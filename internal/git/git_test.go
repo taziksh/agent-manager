@@ -840,6 +840,29 @@ func TestDefaultBase(t *testing.T) {
 
 // A local branch sharing the remote default's short name, at another
 // commit, does not move the base off the remote branch.
+func TestDefaultBaseNamesTheBranchASymbolicOnePointsTo(t *testing.T) {
+	driver, dir := testRepo(t)
+	write(t, dir, "a.txt", "x")
+	commit(t, dir, "seed")
+	gitIn(t, dir, "checkout", "-q", "-b", "am/session")
+	gitIn(t, dir, "symbolic-ref", "refs/heads/main", "refs/heads/am/session")
+	if base, err := driver.DefaultBase(dir); err != nil || base != "am/session" {
+		t.Fatalf("base = %q, %v; want the branch main points to", base, err)
+	}
+}
+
+func TestDefaultBaseSkipsARefThatIsNoCommit(t *testing.T) {
+	driver, work, _, _ := forkClone(t)
+	blob, err := driver.run(work, "rev-parse", "HEAD:a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "update-ref", "refs/remotes/upstream/main", blob)
+	if base, err := driver.DefaultBase(work); err != nil || base != "origin/main" {
+		t.Fatalf("base = %q, %v; want origin/main", base, err)
+	}
+}
+
 func TestBaseRefPrefersTheRemoteOverALocalNamesake(t *testing.T) {
 	driver, _, _, fork := forkClone(t)
 	work := filepath.Join(t.TempDir(), "clone")
@@ -916,6 +939,8 @@ func TestAddWorktreeLeavesPushDefaultInCharge(t *testing.T) {
 
 func TestAddWorktreeChecksOutInParallelUnlessConfigured(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	for _, tc := range []struct {
 		name, workers string
 		parallel      bool

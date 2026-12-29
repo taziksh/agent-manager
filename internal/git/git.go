@@ -312,8 +312,9 @@ func (d *Driver) DefaultBase(dir string) (string, error) {
 	}
 	candidates = append(candidates, "refs/heads/"+name)
 	// The short name is the shortest that resolves back to the ref, so a local
-	// branch or tag sharing it cannot stand in for it.
-	short, err := d.refFields(dir, "%(refname:short)", candidates)
+	// branch or tag sharing it cannot stand in for it. A symbolic branch is
+	// named by the one it points to, which callers compare with a session's own.
+	short, err := d.refFields(dir, "%(if)%(symref)%(then)%(symref:short)%(else)%(refname:short)%(end)", candidates)
 	if err != nil {
 		return "", err
 	}
@@ -325,17 +326,18 @@ func (d *Driver) DefaultBase(dir string) (string, error) {
 	return "", nil
 }
 
-// refFields reads one for-each-ref field of each ref in refs that exists,
-// keyed by full name, in a single git run. A symbolic ref whose target is
-// gone is left out.
+// refFields reads one for-each-ref field of each ref in refs that names a
+// commit, keyed by full name, in a single git run. A symbolic ref whose
+// target is gone is left out.
 func (d *Driver) refFields(dir, field string, refs []string) (map[string]string, error) {
-	out, err := d.run(dir, append([]string{"for-each-ref", "--format=%(refname) " + field}, refs...)...)
+	out, err := d.run(dir, append([]string{"for-each-ref", "--format=%(objecttype) %(refname) " + field}, refs...)...)
 	if err != nil {
 		return nil, err
 	}
 	fields := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		if name, value, ok := strings.Cut(line, " "); ok {
+		ref, isCommit := strings.CutPrefix(line, "commit ")
+		if name, value, ok := strings.Cut(ref, " "); isCommit && ok {
 			fields[name] = value
 		}
 	}
