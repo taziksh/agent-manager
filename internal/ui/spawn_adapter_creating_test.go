@@ -4,10 +4,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/YoanWai/agent-manager/internal/catalog"
 	"github.com/YoanWai/agent-manager/internal/sessioncmd"
 	"github.com/YoanWai/agent-manager/internal/testenv"
 	uilink "github.com/YoanWai/agent-manager/internal/ui/connections/link"
 	uirail "github.com/YoanWai/agent-manager/internal/ui/rail"
+	uisettings "github.com/YoanWai/agent-manager/internal/ui/settings"
+	"github.com/YoanWai/agent-manager/internal/ui/spawn"
 	uilaunch "github.com/YoanWai/agent-manager/internal/ui/spawn/launch"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -147,16 +150,24 @@ func TestAFailedSpawnWaitsWhileTheUserIsElsewhere(t *testing.T) {
 }
 
 func TestARemoteSpawnHandsItsRowToTheSession(t *testing.T) {
+	for _, attention := range []bool{false, true} {
+		testRemoteHandoff(t, attention)
+	}
+}
+
+func testRemoteHandoff(t *testing.T, attention bool) {
+	t.Helper()
 	m := connectedModel(t, &fakeSSH{})
 	m.rail.Focus(boxGroup)
 	m.openForm()
 	m.form().SetName("job")
 	m.submitForm()
+	m.rail.SetFilteringAttention(attention)
 	call := m.effects.Remote.Active.Request.(uilink.Call)
 	m.effects.Remote.Active = nil
 	m.applyRemoteCall(call, uilink.Result{Session: sessioncmd.Session{ID: "s9", Name: "job", Tool: "claude", Group: "web", Status: "starting"}}, nil)
 	if got := m.railSelection(); got != (uirail.Selection{Kind: uirail.SessionRow, SessionID: "s9", Group: "web", Host: "box"}) {
-		t.Fatalf("selected %+v, want the new session", got)
+		t.Fatalf("attention filter %v: selected %+v, want the new session", attention, got)
 	}
 }
 
@@ -187,5 +198,36 @@ func TestQuickPromptIsNotSentToACreatingRow(t *testing.T) {
 		if _, spawn := job.Request.(uilaunch.Request); spawn {
 			t.Fatal("the prompt started another session")
 		}
+	}
+}
+
+func TestEnterPicksASavedPromptOverACreatingRow(t *testing.T) {
+	m := buildModel(t)
+	submitFormSpawn(t, m, "job", t.TempDir())
+	m.openQuickMode()
+	m.quick().Input.SetValue("hello")
+	m.handleQuickKey(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m.quick().LoadSaved([]spawn.Saved{{Name: "reviewer", Text: "review"}}, nil)
+	m.handleQuickKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.quick().SavedOpen() || m.errBar.text != "" {
+		t.Fatalf("saved list open %v, status %q", m.quick().SavedOpen(), m.errBar.text)
+	}
+}
+
+func TestAReopenedDraftTakesModelsReadWhileItWasAway(t *testing.T) {
+	m := buildModel(t)
+	answered(m, claudeLike, catalog.Catalog{})
+	key := uilaunch.CatalogKey{Tool: "claude"}
+	m.ledger.spawner.Catalogs[key] = &uilaunch.CatalogState{Loading: true}
+	m.settings.Cache.ApplyValues([]uisettings.Value{{Key: "choice.claude", Value: `{"Model":"opus"}`}})
+	openFormOnClaude(t, m)
+	m.form().SetName("job")
+	m.form().SetDir("/no/such/directory")
+	_, cmd := m.submitForm()
+	m.ledger.spawner.Catalogs[key] = &uilaunch.CatalogState{Cat: claudeAnswer, Loaded: true}
+	m.fitChoices()
+	m.applyTestMsg(t, cmd())
+	if got := m.form().Choice().Model(); got != "opus" {
+		t.Fatalf("the reopened draft shows model %q, want the kept opus", got)
 	}
 }

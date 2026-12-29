@@ -183,9 +183,10 @@ func (m *Model) reopenFailedForm() (tea.Cmd, bool) {
 }
 
 // showForm puts a parked form back up. Reads it asked for while it was away
-// were dropped, so it asks again.
+// were dropped, so it asks again, and it takes a CLI's answer that came in.
 func (m *Model) showForm(f *spawn.Surface) tea.Cmd {
 	m.push(f)
+	m.fitChoices()
 	m.syncFormFieldWidths()
 	m.forgetWorktreeCapability()
 	if !f.Remote.On() {
@@ -211,8 +212,15 @@ func (m *Model) settleRemoteForm(call uilink.Call, result uilink.Result, err err
 	created := uirail.Selection{Kind: uirail.SessionRow, SessionID: sess.ID, Group: sess.Group, Host: call.Host}
 	selected := m.railSelection() == placeholder
 	m.rebuildRows()
-	if !selected || !m.rail.Focus(created) {
+	if !selected {
 		return "", nil
+	}
+	if !m.rail.Focus(created) {
+		// The placeholder was kept in a filtered list by its selection alone.
+		m.rail.ClearStatusFilter()
+		if !m.rail.Focus(created) {
+			return "", nil
+		}
 	}
 	if q := m.quick(); q != nil && railSelection(q.Aim) == placeholder {
 		q.Aim = quickAim(created)

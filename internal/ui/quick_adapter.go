@@ -83,7 +83,7 @@ func (m *Model) applyCachedQuickDefaults() tea.Cmd {
 
 func (m *Model) handleQuickKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	q := m.quick()
-	if creating, ok := m.selectedCreating(); ok && msg.Type == tea.KeyEnter && q.Picking() == uiquick.PickNone && q.Input.Value() != "" {
+	if creating, ok := m.selectedCreating(); ok && msg.Type == tea.KeyEnter && q.Picking() == uiquick.PickNone && !q.SavedOpen() && q.Input.Value() != "" {
 		m.reportErr(creating.row.DisplayName + " is still being created")
 		return m, nil
 	}
